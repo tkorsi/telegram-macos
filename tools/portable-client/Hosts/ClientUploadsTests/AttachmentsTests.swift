@@ -16,7 +16,7 @@ final class AttachmentsTests: XCTestCase {
     private lazy var box = MediaBox(basePath: root.appendingPathComponent("media").path, isMainProcess: false)
     private lazy var attachments = make()
     private var refusals: [Attachments.Refusal] = [], refusedChats = Set<PeerAndThreadId>()
-    private var answer: ((PhotoRequest) -> HeadlessIsolatedHelpers.Answer)?
+    private var answer: ((PhotoRequest) -> HeadlessIsolatedHelpers.Answer)?, song: [Data?] = []
 
     override func setUpWithError() throws {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -33,7 +33,7 @@ final class AttachmentsTests: XCTestCase {
 
     private func make(videos: (() -> IsolatedService)? = nil) -> Attachments {
         let platform = Platform.headless(isolatedHelpers: helpers)
-        let made = Attachments(box, photos: ImageDecodeIsolatedClient(service: { platform.isolatedService(.imageDecode) }), videos: videos ?? { platform.isolatedService(.mediaPlayback) }, panels: self.panels)
+        let made = Attachments(box, photos: ImageDecodeIsolatedClient(service: { platform.isolatedService(.imageDecode) }), videos: videos ?? { platform.isolatedService(.mediaPlayback) }, music: { platform.mediaFiles }, panels: self.panels)
         made.refused = { [weak self] reason, place in
             self?.refusals.append(reason)
             self?.refusedChats.insert(place)
@@ -147,6 +147,58 @@ final class AttachmentsTests: XCTestCase {
         XCTAssertEqual(rejected.restriction, .banSendFiles)
         XCTAssertNil(rejected.preview)
         XCTAssertEqual(waiting.count, 1)
+    }
+
+    private func answerMusic(_ song: (duration: Double, title: String, performer: String)?, cover: Data?) {
+        var facts = IsolatedWriter(), picture = IsolatedWriter()
+        facts.put(true)
+        song.map {
+            facts.put($0.duration)
+            facts.put($0.title)
+            facts.put($0.performer)
+        }
+        picture.put(true)
+        cover.map { picture.put($0) }
+        self.song = [song.map { _ in facts.data }, cover.map { _ in picture.data }]
+        helpers.handle(IsolatedHelper.mediaPlayback.name) { [unowned self] request, answer in
+            answer(self.song[Int(request.payload[0]) - 1].map { .reply($0) } ?? .failure(.unsupportedInput))
+        }
+    }
+
+    func testMusicKeepsItsNamesLengthAndASmallCover() throws {
+        answerMusic((61.9, "Утро", "Alex Ray"), cover: Data("picture".utf8))
+        var edges: [Int] = []
+        answer = { [jpeg] request in
+            edges.append(request.maximumEdge)
+            return EncodedPhoto(width: 320, height: 200, jpeg: jpeg).map { .reply($0.encode()) } ?? .crash
+        }
+        attachments.add([try file("a.mp3", "song"), try file("b.FLAC", "other")], to: chat, asPhotos: true)
+        settled(2)
+        let taken = try XCTUnwrap(attachments.take(chat)), songs = taken.compactMap { $0.media as? TelegramMediaFile }
+        XCTAssertEqual(taken.map(\.restriction), [.banSendMusic, .banSendMusic])
+        XCTAssertEqual(taken.map(\.preview), [nil, nil])
+        XCTAssertEqual(songs.map(\.mimeType), ["audio/mpeg", "audio/flac"])
+        XCTAssertEqual(songs.map(\.attributes), ["a.mp3", "b.FLAC"].map { [.FileName(fileName: $0), .Audio(isVoice: false, duration: 61, title: "Утро", performer: "Alex Ray", waveform: nil)] })
+        XCTAssertEqual(edges, [320, 320])
+        let cover = try XCTUnwrap(songs[0].previewRepresentations.first)
+        XCTAssertEqual(cover.dimensions, PixelDimensions(width: 320, height: 200))
+        wait("the song and its cover move") { stored(taken[0]) == Data("song".utf8) && box.completedResourcePath(cover.resource).flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) } == jpeg }
+        XCTAssertEqual(waiting, [])
+        attachments.forget([songs[0]])
+        wait("both copies are gone") { stored(taken[0]) == nil && box.completedResourcePath(cover.resource) == nil }
+    }
+
+    func testMusicWithoutNamesOrCoverIsStillMusic() throws {
+        for (song, cover) in [(nil, nil), ((3, "", ""), Data("no picture".utf8))] as [((Double, String, String)?, Data?)] {
+            answerMusic(song, cover: cover)
+            attachments.add([try file("a.wav", "sound")], to: chat, asPhotos: false)
+            settled(1)
+            let taken = try XCTUnwrap(attachments.take(chat)?.first), music = try XCTUnwrap(taken.media as? TelegramMediaFile)
+            XCTAssertEqual(taken.restriction, .banSendMusic)
+            XCTAssertEqual(music.attributes, [.FileName(fileName: "a.wav"), .Audio(isVoice: false, duration: Int(song?.0 ?? 0), title: "", performer: "", waveform: nil)])
+            XCTAssertTrue(music.previewRepresentations.isEmpty)
+            wait("the sound moves") { stored(taken) == Data("sound".utf8) && waiting.isEmpty }
+        }
     }
 
     func testRemovingAVideoCancelsInspectionAndLeavesNoCopies() throws {

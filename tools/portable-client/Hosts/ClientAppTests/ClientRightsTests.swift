@@ -41,6 +41,7 @@ final class ClientRightsTests: XCTestCase {
     func testVideosAndFilesHaveIndependentPermissions() {
         XCTAssertEqual(ClientHistory.bannedAttachments(group(.member, banned: [.banSendVideos, .banSendVoice])), [.banSendVideos])
         XCTAssertEqual(ClientHistory.bannedAttachments(channel(nil, banned: [.banSendPhotos, .banSendFiles])), [.banSendPhotos, .banSendFiles])
+        XCTAssertEqual(ClientHistory.bannedAttachments(group(.member, banned: [.banSendMusic])), [.banSendMusic])
         XCTAssertEqual(ClientHistory.bannedAttachments(channel(nil, owner: true, banned: [.banSendVideos])), [])
     }
 

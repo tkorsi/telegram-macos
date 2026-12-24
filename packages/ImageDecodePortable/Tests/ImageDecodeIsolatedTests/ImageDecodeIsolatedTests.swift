@@ -176,6 +176,9 @@ final class ImageDecodeIsolatedTests: XCTestCase {
             done.fulfill()
         }
         wait(for: [done], timeout: 5)
+        let waited = Result { try client.photo(Data(input.utf8), maximumEdge: edge) }.mapError { $0 as? IsolatedServiceError ?? .cancelled }
+        XCTAssertEqual(waited.success?.encode(), outcome?.success?.encode())
+        XCTAssertEqual(waited.failure, outcome?.failure)
         return outcome ?? .failure(.cancelled)
     }
 

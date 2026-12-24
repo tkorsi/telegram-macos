@@ -10,17 +10,18 @@ public struct Attachment {
     public let name: String
     public let bytes: Int64
     public let photo: PixelDimensions?
+    var attribute: TelegramMediaFileAttribute?
+    var thumbnail: (resource: LocalFileMediaResource, dimensions: PixelDimensions)?
 
-    struct Video {
-        let attribute: TelegramMediaFileAttribute
-        let thumbnail: LocalFileMediaResource
-        let dimensions: PixelDimensions
+    public var preview: PixelDimensions? { photo ?? (restriction == .banSendVideos ? thumbnail?.dimensions : nil) }
+    public var restriction: TelegramChatBannedRightsFlags {
+        switch attribute {
+        case .Video: return .banSendVideos
+        case .Audio: return .banSendMusic
+        default: return photo == nil ? .banSendFiles : .banSendPhotos
+        }
     }
-
-    var video: Video?
-    public var preview: PixelDimensions? { photo ?? video?.dimensions }
-    public var restriction: TelegramChatBannedRightsFlags { photo != nil ? .banSendPhotos : video != nil ? .banSendVideos : .banSendFiles }
-    var resources: [LocalFileMediaResource] { [resource, video?.thumbnail].compactMap { $0 } }
+    var resources: [LocalFileMediaResource] { [resource, thumbnail?.resource].compactMap { $0 } }
     public var resource: LocalFileMediaResource { LocalFileMediaResource(fileId: id, size: bytes) }
 
     public var media: Media {
@@ -28,8 +29,8 @@ public struct Attachment {
             let picture = TelegramMediaImageRepresentation(dimensions: photo, resource: resource, progressiveSizes: [], immediateThumbnailData: nil)
             return TelegramMediaImage(imageId: MediaId(namespace: Namespaces.Media.LocalImage, id: id), representations: [picture], immediateThumbnailData: nil, reference: nil, partialReference: nil, flags: [])
         }
-        let previews = video.map { [TelegramMediaImageRepresentation(dimensions: $0.dimensions, resource: $0.thumbnail, progressiveSizes: [], immediateThumbnailData: nil)] } ?? []
-        let attributes: [TelegramMediaFileAttribute] = [.FileName(fileName: name)] + (video.map { [$0.attribute] } ?? [])
+        let previews = thumbnail.map { [TelegramMediaImageRepresentation(dimensions: $0.dimensions, resource: $0.resource, progressiveSizes: [], immediateThumbnailData: nil)] } ?? []
+        let attributes: [TelegramMediaFileAttribute] = [.FileName(fileName: name), attribute].compactMap { $0 }
         return TelegramMediaFile(fileId: MediaId(namespace: Namespaces.Media.LocalFile, id: id), partialReference: nil, resource: resource, previewRepresentations: previews, videoThumbnails: [], immediateThumbnailData: nil,
                                  mimeType: Self.mimeType(name), size: bytes, attributes: attributes, alternativeRepresentations: [])
     }
@@ -52,6 +53,7 @@ struct AttachmentMaker {
     let box: MediaBox
     let photos: ImageDecodeIsolatedClient
     let videos: () -> IsolatedService
+    let music: () -> PlatformMediaFiles
     let folder: URL
 
     func copy(_ id: Int64) -> URL { folder.appendingPathComponent(String(id)) }
@@ -83,24 +85,33 @@ struct AttachmentMaker {
         if asPhoto, Self.pictures.contains(file.pathExtension.lowercased()) {
             guard size <= ImageDecodeRequest.maximumInputBytes else { return .failure(.notAPhoto(file)) }
             guard let data = try? Data(contentsOf: source) else { return .failure(.unreadable(name)) }
-            switch encoded(data) {
-            case let .success(photo):
+            do {
+                let photo = try photos.photo(data)
                 return stored(id, limit) { try photo.jpeg.write(to: $0) }.map { Attachment(id: id, name: name, bytes: $0, photo: PixelDimensions(width: Int32(photo.width), height: Int32(photo.height))) }
-            case .failure(.rejected(.unsupportedInput)): break
-            case .failure: return .failure(.notAPhoto(file))
-            }
+            } catch IsolatedServiceError.rejected(.unsupportedInput) {
+            } catch { return .failure(.notAPhoto(file)) }
         }
         guard size <= limit else { return .failure(.tooLarge(limit)) }
         return stored(id, limit) { try FileManager.default.copyItem(at: source, to: $0) }.map { bytes in
             var made = Attachment(id: id, name: name, bytes: bytes, photo: nil)
-            if let probe, !probe.isCancelled, let preview = probe.inspect(copy(id), size: bytes, service: videos()),
-               case let .success(count) = stored(-id, 128 << 10, { try preview.jpeg.write(to: $0) }) {
+            if let probe, !probe.isCancelled, let preview = probe.inspect(copy(id), size: bytes, service: videos()) {
+                made.thumbnail = thumbnail(id, preview.jpeg, PixelDimensions(width: preview.thumbnailWidth, height: preview.thumbnailHeight))
                 let size = PixelDimensions(width: preview.width, height: preview.height)
-                let attribute = TelegramMediaFileAttribute.Video(duration: preview.duration, size: size, flags: preview.streamable ? [.supportsStreaming] : [], preloadSize: nil, coverTime: nil, videoCodec: "h264")
-                made.video = Attachment.Video(attribute: attribute, thumbnail: LocalFileMediaResource(fileId: -id, size: count), dimensions: PixelDimensions(width: preview.thumbnailWidth, height: preview.thumbnailHeight))
+                if made.thumbnail != nil { made.attribute = .Video(duration: preview.duration, size: size, flags: preview.streamable ? [.supportsStreaming] : [], preloadSize: nil, coverTime: nil, videoCodec: "h264") }
+            } else if Attachment.mimeType(name).hasPrefix("audio/") {
+                let files = music(), path = copy(id).path, song = files.audio(path: path)
+                made.attribute = .Audio(isVoice: false, duration: Int(song.duration), title: song.title, performer: song.performer, waveform: nil)
+                if let cover = files.artwork(path: path), let small = try? photos.photo(cover, maximumEdge: 320) {
+                    made.thumbnail = thumbnail(id, small.jpeg, PixelDimensions(width: Int32(small.width), height: Int32(small.height)))
+                }
             }
             return made
         }
+    }
+
+    private func thumbnail(_ id: Int64, _ jpeg: Data, _ size: PixelDimensions) -> (LocalFileMediaResource, PixelDimensions)? {
+        guard case let .success(count) = stored(-id, 128 << 10, { try jpeg.write(to: $0) }) else { return nil }
+        return (LocalFileMediaResource(fileId: -id, size: count), size)
     }
 
     func discard(_ made: Attachment) {
@@ -122,17 +133,6 @@ struct AttachmentMaker {
         }
         try? FileManager.default.removeItem(at: copy)
         return .failure(refusal)
-    }
-
-    private func encoded(_ data: Data) -> Result<EncodedPhoto, IsolatedServiceError> {
-        let done = DispatchSemaphore(value: 0)
-        var outcome = Result<EncodedPhoto, IsolatedServiceError>.failure(.unavailable)
-        photos.photo(data) {
-            outcome = $0
-            done.signal()
-        }
-        done.wait()
-        return outcome
     }
 
     private static func size(_ file: URL) -> Int64? {

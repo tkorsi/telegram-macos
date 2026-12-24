@@ -336,10 +336,8 @@ final class ClientHistory {
     }
 
     static func bannedAttachments(_ peer: Peer?) -> TelegramChatBannedRightsFlags {
-        let rights: [TelegramChatBannedRightsFlags] = [.banSendPhotos, .banSendVideos, .banSendFiles]
-        return TelegramChatBannedRightsFlags(rights.filter { right in
-            (peer as? TelegramChannel).map { $0.hasBannedPermission(right) != nil } ?? (peer as? TelegramGroup)?.hasBannedPermission(right) ?? false
-        })
+        let rights: [TelegramChatBannedRightsFlags] = [.banSendPhotos, .banSendVideos, .banSendMusic, .banSendFiles]
+        return TelegramChatBannedRightsFlags(rights.filter { isBanned(peer, $0) })
     }
 
     private static func canPin(_ view: PeerView, _ labels: ClientLabels) -> Bool {

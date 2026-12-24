@@ -187,7 +187,7 @@ final class ClientMedia {
             switch attribute {
             case let .CustomEmoji(_, isSingleColor, _, _): item.isSingleColor = isSingleColor
             case let .Video(duration, _, _, _, _, _, _): item.duration = min(max(0, duration), 604_800)
-            case let .Audio(_, duration, title, performer, waveform): (item.duration, item.title, item.performer, item.waveform) = (Double(duration), title ?? file.fileName ?? "", performer ?? "", waveform)
+            case let .Audio(_, duration, title, performer, waveform): (item.duration, item.title, item.performer, item.waveform) = (Double(duration), title.flatMap { $0.isEmpty ? nil : $0 } ?? file.fileName ?? "", performer ?? "", waveform)
             default: break
             }
         }

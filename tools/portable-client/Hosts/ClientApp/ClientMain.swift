@@ -631,6 +631,7 @@ final class ClientMain {
         let denied = header.bannedAttachments.intersection(TelegramChatBannedRightsFlags(files.map(\.restriction)))
         if denied.contains(.banSendPhotos) { return labels.text("Channel.Persmission.Denied.SendPhoto.DefaultRestrictedText") }
         if denied.contains(.banSendVideos) { return labels.text("Channel.Persmission.Denied.SendVideo.DefaultRestrictedText") }
+        if denied.contains(.banSendMusic) { return labels.text("Channel.Persmission.Denied.SendMusic.DefaultRestrictedText") }
         if denied.contains(.banSendFiles) { return labels.text("Channel.Persmission.Denied.SendFile.DefaultRestrictedText") }
         return nil
     }

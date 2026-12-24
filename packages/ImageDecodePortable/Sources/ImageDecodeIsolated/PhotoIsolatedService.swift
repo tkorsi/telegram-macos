@@ -80,4 +80,11 @@ public extension ImageDecodeIsolatedClient {
             completion(result.flatMap { EncodedPhoto.decode($0, for: request).map { .success($0) } ?? .failure(.invalidReply) })
         }
     }
+
+    func photo(_ input: Data, maximumEdge: Int = 1280, timeout: TimeInterval = 20) throws -> EncodedPhoto {
+        guard let request = PhotoRequest(input: input, maximumEdge: maximumEdge) else { throw IsolatedServiceError.invalidRequest }
+        let reply = try service().submitAndWait(.photoEncode, payload: request.encode(), timeout: timeout)
+        guard let photo = EncodedPhoto.decode(reply, for: request) else { throw IsolatedServiceError.invalidReply }
+        return photo
+    }
 }
