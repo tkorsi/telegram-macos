@@ -1,42 +1,58 @@
-use client_playback::answer;
+use client_playback::inspect;
+use image::{RgbaImage, imageops::{rotate90, rotate180, rotate270}};
 
-fn request(command: u64, id: u64, fields: &[&[u8]]) -> Vec<u8> {
-    [&command.to_le_bytes()[..], &id.to_le_bytes()].into_iter().chain(fields.iter().copied()).flatten().copied().collect()
-}
+const TONE: &[u8] = include_bytes!("media/tone.mp4");
+const BLOCK: usize = 256 << 10;
 
-fn word(bytes: &[u8], index: usize) -> u64 {
-    u64::from_le_bytes(bytes[index * 8..index * 8 + 8].try_into().unwrap())
-}
+type Clip = (f64, [u32; 2], bool, bool);
 
-fn upload(data: &[u8], id: u64) -> Option<Vec<u8>> {
-    let body = request(7, id, &[&(data.len() as u64).to_le_bytes()]);
-    let result = (0..20).find_map(|_| {
-        let reply = answer(&body);
-        let Some(reply) = reply else { return Some(None) };
-        if word(&reply, 0) == 0 {
-            return Some(Some(reply[8..].to_vec()));
+fn ask(question: u8, limit: [u32; 2], data: &[u8]) -> Option<Vec<u8>> {
+    let mut asked = vec![0];
+    loop {
+        let mut request = [&[question][..], limit.map(u32::to_be_bytes).as_flattened(), &(data.len() as u64).to_be_bytes(), &(asked.len() as u32).to_be_bytes()].concat();
+        for &offset in &asked {
+            let part = &data[offset..data.len().min(offset + BLOCK)];
+            request.extend([&(offset as u64).to_be_bytes()[..], &(part.len() as u32).to_be_bytes(), part].concat());
         }
-        let (offset, length) = (word(&reply, 1) as usize, word(&reply, 2) as usize);
-        assert!((1..=2 << 20).contains(&length));
-        answer(&request(2, id, &[&(offset as u64).to_le_bytes(), &data[offset..offset + length]])).unwrap();
-        None
-    });
-    answer(&request(6, id, &[])).unwrap();
-    result.unwrap()
+        let reply = inspect(&request)?;
+        if reply[0] == 1 {
+            return Some(reply[1..].to_vec());
+        }
+        asked.push(u64::from_be_bytes(reply[1..].try_into().unwrap()) as usize);
+    }
+}
+
+fn word(bytes: &[u8], at: usize) -> u32 {
+    u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap())
+}
+
+fn video(data: &[u8]) -> Option<Clip> {
+    let reply = ask(3, [1; 2], data)?;
+    assert_eq!(reply.len(), 18);
+    Some((f64::from_be_bytes(reply[..8].try_into().unwrap()), [word(&reply, 8), word(&reply, 12)], reply[16] == 1, reply[17] == 1))
+}
+
+fn frame(limit: [u32; 2], data: &[u8]) -> Option<RgbaImage> {
+    let reply = ask(4, limit, data)?;
+    assert_eq!(word(&reply, 8) as usize, reply.len() - 12);
+    RgbaImage::from_raw(word(&reply, 0), word(&reply, 4), reply[12..].to_vec())
+}
+
+fn upload(data: &[u8]) -> Option<(Clip, (u32, u32))> {
+    let clip = video(data);
+    let frame = frame([320; 2], data).map(|frame| frame.dimensions());
+    assert_eq!(clip.is_some(), frame.is_some());
+    clip.zip(frame)
+}
+
+fn at(bytes: &[u8], name: &[u8]) -> usize {
+    bytes.windows(name.len()).position(|part| part == name).unwrap()
 }
 
 #[test]
 fn prepares_an_mp4_without_claiming_tail_metadata_can_stream() {
-    let clip = upload(include_bytes!("media/tone.mp4"), 71).unwrap();
-    assert_eq!([0, 1, 2, 3, 4, 5].map(|index| word(&clip, index)), [320, 180, 4_000_000, 0, 320, 180]);
-    assert!(clip[48..].starts_with(&[0xff, 0xd8]));
-    assert!(clip.ends_with(&[0xff, 0xd9]));
-}
-
-const TONE: &[u8] = include_bytes!("media/tone.mp4");
-
-fn at(bytes: &[u8], name: &[u8]) -> usize {
-    bytes.windows(name.len()).position(|part| part == name).unwrap()
+    assert_eq!(upload(TONE), Some(((4., [320, 180], true, false), (320, 180))));
+    assert!([0, 5].iter().all(|&question| ask(question, [320; 2], TONE).is_none()));
 }
 
 #[test]
@@ -45,9 +61,7 @@ fn checks_track_transforms_edits_and_sample_bounds() {
     let start = at(TONE, b"tkhd") + 44;
     let rotation = [0i32, 65536, 0, -65536, 0].map(i32::to_be_bytes).concat();
     rotated[start..start + rotation.len()].copy_from_slice(&rotation);
-    let clip = upload(&rotated, 72).unwrap();
-    assert_eq!([0, 1, 4, 5].map(|index| word(&clip, index)), [180, 320, 180, 320]);
-    assert_eq!(image::load_from_memory(&clip[48..]).unwrap().to_rgb8().dimensions(), (180, 320));
+    assert_eq!(upload(&rotated), Some(((4., [180, 320], true, false), (180, 320))));
     for (name, offset, value) in [
         (b"tkhd", 44, 1),
         (b"elst", 16, 90000),
@@ -59,10 +73,10 @@ fn checks_track_transforms_edits_and_sample_bounds() {
         let mut invalid = TONE.to_vec();
         let pos = at(TONE, name) + offset;
         invalid[pos..pos + 4].copy_from_slice(&value.to_be_bytes());
-        assert!(upload(&invalid, 73).is_none(), "{name:?}");
+        assert!(upload(&invalid).is_none(), "{name:?}");
     }
-    assert!(upload(&TONE[..TONE.len() - 1], 74).is_none());
-    assert!(upload(include_bytes!("media/tone.mp3"), 75).is_none());
+    assert!(upload(&TONE[..TONE.len() - 1]).is_none());
+    assert!(upload(include_bytes!("media/tone.mp3")).is_none());
 }
 
 #[test]
@@ -81,9 +95,8 @@ fn fast_start_requires_the_complete_metadata_before_the_samples() {
         }
     }
     let data = [&TONE[..begin], &metadata, &TONE[begin..end]].concat();
-    let clip = upload(&data, 76).unwrap();
-    assert_eq!(word(&clip, 3), 1);
-    assert!(upload(&data[..data.len() - 1], 77).is_none());
+    assert!(video(&data).unwrap().3);
+    assert!(upload(&data[..data.len() - 1]).is_none());
 }
 
 #[test]
@@ -100,6 +113,40 @@ fn tolerates_one_millisecond_of_aac_edit_rounding_but_not_trimming() {
                 data[pos..pos + 4].copy_from_slice(&duration.to_be_bytes());
             }
         }
-        assert_eq!(upload(&data, 78).map(|reply| word(&reply, 2)), accepted.then_some(4_000_000), "scale {timescale}, difference {delta}");
+        assert_eq!(upload(&data).map(|clip| clip.0.0), accepted.then_some(4.), "scale {timescale}, difference {delta}");
     }
+}
+
+#[test]
+fn the_first_frame_fits_into_its_limits() {
+    let whole = frame([2048; 2], TONE).unwrap();
+    assert_eq!(whole.dimensions(), (320, 180));
+    let start = at(TONE, b"tkhd") + 44;
+    let turned = [[0i32, 1, 0, -1, 0], [-1, 0, 0, 0, -1], [0, -1, 0, 1, 0]].map(|matrix| {
+        let mut data = TONE.to_vec();
+        data[start..start + 20].copy_from_slice(&matrix.map(|value| (value * 65536).to_be_bytes()).concat());
+        data
+    });
+    for (data, expected) in turned.iter().zip([rotate90(&whole), rotate180(&whole), rotate270(&whole)]) {
+        assert!(frame([2048; 2], data).unwrap() == expected, "{:?}", expected.dimensions());
+    }
+    for (data, limit, size) in [(TONE, [100, 2048], (100, 56)), (TONE, [2048, 90], (160, 90)), (TONE, [1, 1], (1, 1)), (&turned[0], [2048, 160], (90, 160)), (&turned[2], [45, 320], (45, 80))] {
+        assert_eq!(frame(limit, data).unwrap().dimensions(), size, "{limit:?}");
+    }
+    for limit in [[0, 320], [320, 0], [2049, 320], [320, 2049]] {
+        assert!(frame(limit, TONE).is_none(), "{limit:?}");
+    }
+}
+
+#[test]
+fn a_video_without_sound_or_with_a_damaged_frame_keeps_its_facts() {
+    let sound = TONE.windows(4).rposition(|name| name == b"trak").unwrap();
+    let mut silent = TONE.to_vec();
+    silent[sound..sound + 4].copy_from_slice(b"free");
+    assert_eq!(upload(&silent), Some(((4., [320, 180], false, false), (320, 180))));
+    let mut damaged = TONE.to_vec();
+    let first = at(TONE, b"mdat") + 4;
+    damaged[first..first + 4000].fill(0xff);
+    assert_eq!(video(&damaged), video(TONE));
+    assert!(frame([320; 2], &damaged).is_none());
 }

@@ -1,6 +1,5 @@
 import Foundation
 import ImageDecodeIsolated
-import MediaPlayback
 import PlatformServices
 import Postbox
 import TelegramCore
@@ -52,8 +51,7 @@ struct AttachmentMaker {
 
     let box: MediaBox
     let photos: ImageDecodeIsolatedClient
-    let videos: () -> IsolatedService
-    let music: () -> PlatformMediaFiles
+    let files: () -> PlatformMediaFiles
     let folder: URL
 
     func copy(_ id: Int64) -> URL { folder.appendingPathComponent(String(id)) }
@@ -68,7 +66,7 @@ struct AttachmentMaker {
             drop(file)
             return .failure(.failed(error.localizedDescription))
         }
-        let result = make(file, id: id, asPhoto: true, probe: nil, limit: limit)
+        let result = make(file, id: id, asPhoto: true, limit: limit)
         if case .failure(.notAPhoto) = result { return result }
         drop(file)
         return result
@@ -79,7 +77,7 @@ struct AttachmentMaker {
         if holder.deletingLastPathComponent().path == folder.path { try? FileManager.default.removeItem(at: holder) }
     }
 
-    func make(_ file: URL, id: Int64, asPhoto: Bool, probe: VideoProbe?, limit: Int64) -> Result<Attachment, Attachments.Refusal> {
+    func make(_ file: URL, id: Int64, asPhoto: Bool, limit: Int64) -> Result<Attachment, Attachments.Refusal> {
         let name = file.lastPathComponent, source = file.followingLinks
         guard let size = Self.size(source), size > 0, FileManager.default.isReadableFile(atPath: source.path) else { return .failure(.unreadable(name)) }
         if asPhoto, Self.pictures.contains(file.pathExtension.lowercased()) {
@@ -94,24 +92,24 @@ struct AttachmentMaker {
         guard size <= limit else { return .failure(.tooLarge(limit)) }
         return stored(id, limit) { try FileManager.default.copyItem(at: source, to: $0) }.map { bytes in
             var made = Attachment(id: id, name: name, bytes: bytes, photo: nil)
-            if let probe, !probe.isCancelled, let preview = probe.inspect(copy(id), size: bytes, service: videos()) {
-                made.thumbnail = thumbnail(id, preview.jpeg, PixelDimensions(width: preview.thumbnailWidth, height: preview.thumbnailHeight))
-                let size = PixelDimensions(width: preview.width, height: preview.height)
-                if made.thumbnail != nil { made.attribute = .Video(duration: preview.duration, size: size, flags: preview.streamable ? [.supportsStreaming] : [], preloadSize: nil, coverTime: nil, videoCodec: "h264") }
-            } else if Attachment.mimeType(name).hasPrefix("audio/") {
-                let files = music(), path = copy(id).path, song = files.audio(path: path)
+            let type = Attachment.mimeType(name), files = files(), path = copy(id).path, edge = 320
+            if asPhoto, type == "video/mp4" {
+                guard let video = files.video(path: path), let frame = files.firstFrame(path: path, maximumSize: CGSize(width: edge, height: edge)),
+                      let jpeg = Platform.current.jpegData(frame.storage, quality: 0.8), let small = thumbnail(id, jpeg, frame.width, frame.height) else { return made }
+                let size = PixelDimensions(width: Int32(video.size.width), height: Int32(video.size.height))
+                (made.thumbnail, made.attribute) = (small, .Video(duration: video.duration, size: size, flags: video.supportsStreaming ? [.supportsStreaming] : [], preloadSize: nil, coverTime: nil, videoCodec: "h264"))
+            } else if type.hasPrefix("audio/") {
+                let song = files.audio(path: path)
                 made.attribute = .Audio(isVoice: false, duration: Int(song.duration), title: song.title, performer: song.performer, waveform: nil)
-                if let cover = files.artwork(path: path), let small = try? photos.photo(cover, maximumEdge: 320) {
-                    made.thumbnail = thumbnail(id, small.jpeg, PixelDimensions(width: Int32(small.width), height: Int32(small.height)))
-                }
+                if let cover = files.artwork(path: path), let small = try? photos.photo(cover, maximumEdge: edge) { made.thumbnail = thumbnail(id, small.jpeg, small.width, small.height) }
             }
             return made
         }
     }
 
-    private func thumbnail(_ id: Int64, _ jpeg: Data, _ size: PixelDimensions) -> (LocalFileMediaResource, PixelDimensions)? {
+    private func thumbnail(_ id: Int64, _ jpeg: Data, _ width: Int, _ height: Int) -> (LocalFileMediaResource, PixelDimensions)? {
         guard case let .success(count) = stored(-id, 128 << 10, { try jpeg.write(to: $0) }) else { return nil }
-        return (LocalFileMediaResource(fileId: -id, size: count), size)
+        return (LocalFileMediaResource(fileId: -id, size: count), PixelDimensions(width: Int32(width), height: Int32(height)))
     }
 
     func discard(_ made: Attachment) {

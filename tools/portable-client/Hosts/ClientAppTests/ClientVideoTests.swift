@@ -1,8 +1,11 @@
 @testable import ClientApp
+import ClientUploads
 import Foundation
 import IsolatedProcess
 import MediaPlayback
 import PlatformServices
+import Postbox
+import TelegramCore
 import XCTest
 
 final class ClientVideoTests: XCTestCase {
@@ -52,6 +55,17 @@ final class ClientVideoTests: XCTestCase {
             XCTAssertEqual(frames.count, 8, name)
             for frame in frames { XCTAssertTrue(stride(from: 0, to: frame.pixels.count, by: 4).contains { frame.pixels[$0 + 3] > 0 && frame.pixels[$0 ..< $0 + 3].contains { $0 > 0 } }, name) }
         }
+    }
+
+    func testTheHelperPreparesTheSampleVideoForSending() throws {
+        let files = Platform.headless(isolatedHelpers: ProcessIsolatedBackend(directory: URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent())).mediaFiles
+        let sample = try SampleApp(self, opensSettings: false), chat = PeerAndThreadId(peerId: ClientSample.people[0].peer.id, threadId: nil)
+        let attachments = Attachments(sample.account.postbox.mediaBox, files: { files })
+        attachments.add([URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../app/assets/sample/video.mp4").standardized], to: chat, asPhotos: true)
+        try sample.settle("the video") { attachments.items(chat).first?.ready != nil }
+        let video = try XCTUnwrap(attachments.items(chat).first?.ready?.media as? TelegramMediaFile)
+        XCTAssertEqual(video.attributes, [.FileName(fileName: "video.mp4"), .Video(duration: 4, size: PixelDimensions(width: 320, height: 180), flags: [], preloadSize: nil, coverTime: nil, videoCodec: "h264")])
+        XCTAssertEqual(video.previewRepresentations.map(\.dimensions), [PixelDimensions(width: 320, height: 180)])
     }
     #endif
 

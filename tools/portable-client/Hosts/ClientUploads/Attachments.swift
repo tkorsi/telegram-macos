@@ -1,7 +1,6 @@
 import AlbumGeometry
 import Foundation
 import ImageDecodeIsolated
-import MediaPlayback
 import PlatformServices
 import Postbox
 import SwiftSignalKit
@@ -20,7 +19,7 @@ public final class Attachments {
         public let id: Int64
         public let name: String
         public fileprivate(set) var ready: Attachment?
-        fileprivate let probe: VideoProbe?
+        fileprivate let isRemoved = Atomic(value: false)
     }
 
     public var changed: ((PeerAndThreadId) -> Void)?
@@ -33,9 +32,9 @@ public final class Attachments {
     private var panel: PlatformPanel?
     private var isChoosing = false
 
-    public init(_ box: MediaBox, photos: ImageDecodeIsolatedClient = ImageDecodeIsolatedClient(), videos: @escaping () -> IsolatedService = { Platform.current.isolatedService(.mediaPlayback) }, music: @escaping () -> PlatformMediaFiles = { Platform.current.mediaFiles }, panels: @escaping @autoclosure () -> PlatformFilePanels = Platform.current.filePanels) {
+    public init(_ box: MediaBox, photos: ImageDecodeIsolatedClient = ImageDecodeIsolatedClient(), files: @escaping () -> PlatformMediaFiles = { Platform.current.mediaFiles }, panels: @escaping @autoclosure () -> PlatformFilePanels = Platform.current.filePanels) {
         let folder = URL(fileURLWithPath: box.basePath, isDirectory: true).appendingPathComponent("outgoing", isDirectory: true)
-        maker = AttachmentMaker(box: box, photos: photos, videos: videos, music: music, folder: folder)
+        maker = AttachmentMaker(box: box, photos: photos, files: files, folder: folder)
         self.panels = panels
         queue.async { try? FileManager.default.removeItem(at: folder) }
     }
@@ -56,7 +55,7 @@ public final class Attachments {
             guard let self, let files else { return done(.failure(.noPicker)) }
             guard let file = files.first else { return }
             self.queue.async {
-                let result = maker.make(file, id: Int64.random(in: 1 ... .max), asPhoto: true, probe: nil, limit: maximumBytes)
+                let result = maker.make(file, id: Int64.random(in: 1 ... .max), asPhoto: true, limit: maximumBytes)
                 DispatchQueue.main.async {
                     guard case let .success(made) = result, made.photo == nil else { return done(result) }
                     self.discard(made)
@@ -85,18 +84,12 @@ public final class Attachments {
 
     public func add(_ files: [URL], to place: PeerAndThreadId, asPhotos: Bool) {
         for file in files {
-            let id = Int64.random(in: 1 ... .max)
-            let probe = asPhotos && file.pathExtension.lowercased() == "mp4" ? VideoProbe() : nil
-            items[place, default: []].append(Item(id: id, name: file.lastPathComponent, ready: nil, probe: probe))
+            let item = hold(file.lastPathComponent, in: place)
             queue.async { [weak self, maker, maximumBytes, queue] in
-                guard self != nil, probe?.isCancelled != true else { return }
-                let result = maker.make(file, id: id, asPhoto: asPhotos, probe: probe, limit: maximumBytes)
-                if probe?.isCancelled == true {
-                    if case let .success(made) = result { maker.discard(made) }
-                    return
-                }
+                guard self != nil, !item.isRemoved.with({ $0 }) else { return }
+                let result = maker.make(file, id: item.id, asPhoto: asPhotos, limit: maximumBytes)
                 DispatchQueue.main.async { [weak self, queue] in
-                    if let self { self.finish(id, place, result) }
+                    if let self { self.finish(item.id, place, result) }
                     else if case let .success(made) = result { queue.async { maker.discard(made) } }
                 }
             }
@@ -105,7 +98,7 @@ public final class Attachments {
     }
 
     public func add(picture: @escaping () -> Data?, to place: PeerAndThreadId) {
-        let id = hold(AttachmentMaker.pasted, in: place)
+        let id = hold(AttachmentMaker.pasted, in: place).id
         DispatchQueue.global(qos: .userInitiated).async { [weak self, queue, maker, maximumBytes] in
             let data = picture()
             queue.async {
@@ -116,10 +109,10 @@ public final class Attachments {
         changed?(place)
     }
 
-    private func hold(_ name: String, in place: PeerAndThreadId) -> Int64 {
-        let id = Int64.random(in: 1 ... .max)
-        items[place, default: []].append(Item(id: id, name: name, ready: nil, probe: nil))
-        return id
+    private func hold(_ name: String, in place: PeerAndThreadId) -> Item {
+        let item = Item(id: Int64.random(in: 1 ... .max), name: name)
+        items[place, default: []].append(item)
+        return item
     }
 
     public func drop(_ pasted: URL) { queue.async { [maker] in maker.drop(pasted) } }
@@ -163,7 +156,7 @@ public final class Attachments {
     }
 
     private func discard(_ item: Item) {
-        item.probe?.cancel()
+        let _ = item.isRemoved.swap(true)
         item.ready.map(discard)
     }
 

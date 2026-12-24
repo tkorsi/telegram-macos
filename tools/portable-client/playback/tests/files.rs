@@ -7,7 +7,7 @@ const BLOCK: usize = 256 << 10;
 type Song = (f64, String, String);
 
 fn request(question: u8, size: u64, parts: &[(usize, &[u8])]) -> Vec<u8> {
-    let mut out = [&[question][..], &size.to_be_bytes(), &(parts.len() as u32).to_be_bytes()].concat();
+    let mut out = [&[question][..], &[0, 0, 1, 64, 0, 0, 1, 64], &size.to_be_bytes(), &(parts.len() as u32).to_be_bytes()].concat();
     for (offset, bytes) in parts {
         out.extend([&(*offset as u64).to_be_bytes()[..], &(bytes.len() as u32).to_be_bytes(), bytes].concat());
     }
@@ -225,7 +225,7 @@ fn refuses_what_is_not_a_song_or_not_a_request() {
         good[..good.len() - 1].to_vec(),
         [&good[..], &[0]].concat(),
         about(0),
-        about(3),
+        about(5),
         request(1, 0, &[]),
         request(1, (4 << 30) + 1, &[(0, &block)]),
         request(1, TONE.len() as u64 + 1, &[(0, TONE)]),

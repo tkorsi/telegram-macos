@@ -16,12 +16,13 @@ final class AttachmentsTests: XCTestCase {
     private lazy var box = MediaBox(basePath: root.appendingPathComponent("media").path, isMainProcess: false)
     private lazy var attachments = make()
     private var refusals: [Attachments.Refusal] = [], refusedChats = Set<PeerAndThreadId>()
-    private var answer: ((PhotoRequest) -> HeadlessIsolatedHelpers.Answer)?, song: [Data?] = []
+    private var answer: ((PhotoRequest) -> HeadlessIsolatedHelpers.Answer)?, answers: [UInt8: Data] = [:]
 
     override func setUpWithError() throws {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         answer = { [jpeg] in $0.input.starts(with: Data("picture".utf8)) ? EncodedPhoto(width: 1280, height: 720, jpeg: jpeg).map { .reply($0.encode()) } ?? .crash : .failure(.unsupportedInput) }
         helpers.handle(IsolatedHelper.imageDecode.name) { [unowned self] request, reply in reply(PhotoRequest(request.payload).flatMap { self.answer?($0) } ?? .failure(.malformedInput)) }
+        helpers.handle(IsolatedHelper.mediaPlayback.name) { [unowned self] request, reply in reply(self.answers[request.payload[0]].map { .reply($0) } ?? .failure(.unsupportedInput)) }
     }
 
     override func tearDown() {
@@ -31,9 +32,9 @@ final class AttachmentsTests: XCTestCase {
         try? FileManager.default.removeItem(at: root)
     }
 
-    private func make(videos: (() -> IsolatedService)? = nil) -> Attachments {
+    private func make() -> Attachments {
         let platform = Platform.headless(isolatedHelpers: helpers)
-        let made = Attachments(box, photos: ImageDecodeIsolatedClient(service: { platform.isolatedService(.imageDecode) }), videos: videos ?? { platform.isolatedService(.mediaPlayback) }, music: { platform.mediaFiles }, panels: self.panels)
+        let made = Attachments(box, photos: ImageDecodeIsolatedClient(service: { platform.isolatedService(.imageDecode) }), files: { platform.mediaFiles }, panels: self.panels)
         made.refused = { [weak self] reason, place in
             self?.refusals.append(reason)
             self?.refusedChats.insert(place)
@@ -75,34 +76,27 @@ final class AttachmentsTests: XCTestCase {
         XCTAssertEqual(refusals, [])
     }
 
-    private func words(_ values: [Int64]) -> Data {
-        Data(values.flatMap { value in (0 ..< 8).map { UInt8(truncatingIfNeeded: value >> (8 * $0)) } })
+    private func reply(_ write: (inout IsolatedWriter) -> Void) -> Data {
+        var writer = IsolatedWriter()
+        writer.put(true)
+        write(&writer)
+        return writer.data
     }
 
-    private func videoReply(_ fields: [Int64] = [0, 1080, 1920, 2_750_000, 1, 180, 320]) -> Data { words(fields) + jpeg }
+    private let frame = Data((0 ..< 180 * 320 * 4).map { $0 % 4 == 3 ? 255 : UInt8(truncatingIfNeeded: $0 / 720) })
 
-    func testTransportRefusesMalformedVideoProbesAndReplies() throws {
-        let probe = words([7, 1, 16])
-        func send(_ request: Data, _ reply: Data) throws -> Data {
-            let backend = HeadlessIsolatedHelpers()
-            backend.handle(IsolatedHelper.mediaPlayback.name) { _, answer in answer(.unchecked(reply)) }
-            let service = Platform.headless(isolatedHelpers: backend).isolatedService(.mediaPlayback)
-            return try service.submitAndWait(.mediaPlayback, payload: request, timeout: 2)
+    private func acceptVideos(supportsStreaming: Bool = true) {
+        answers[3] = reply {
+            $0.put(2.75)
+            $0.put(UInt32(1080))
+            $0.put(UInt32(1920))
+            $0.put(true)
+            $0.put(supportsStreaming)
         }
-        for invalid in [words([7, 1]), words([7, 1, 0]), words([7, 1, 4 << 30 + 1]), probe + Data([1])] {
-            XCTAssertThrowsError(try send(invalid, videoReply())) { XCTAssertEqual($0 as? IsolatedServiceError, .invalidRequest) }
-        }
-        for invalid in [words([0]) + Data([1]), words([1, 8, 9]), videoReply([0, 0, 1, 1, 1, 1, 1]), videoReply([0, 1, 1, 0, 1, 1, 1]),
-                        videoReply([0, 1, 1, 1, 2, 1, 1]), videoReply() + Data(repeating: 0, count: 128 << 10)] {
-            XCTAssertThrowsError(try send(probe, invalid)) { XCTAssertEqual($0 as? IsolatedServiceError, .invalidReply) }
-        }
-        for valid in [words([1, 8, 8]), videoReply()] { XCTAssertEqual(try send(probe, valid), valid) }
-        XCTAssertEqual(try send(words([6, 1]), words([0])), words([0]))
-    }
-
-    private func acceptVideos() {
-        helpers.handle(IsolatedHelper.mediaPlayback.name) { [reply = videoReply()] request, answer in
-            answer(.reply(request.payload.first == 7 ? reply : Data(repeating: 0, count: 8)))
+        answers[4] = reply {
+            $0.put(UInt32(180))
+            $0.put(UInt32(320))
+            $0.put(frame)
         }
     }
 
@@ -112,8 +106,10 @@ final class AttachmentsTests: XCTestCase {
         attachments.add([movie], to: chat, asPhotos: true)
         settled(1)
         try FileManager.default.removeItem(at: movie)
-        let ready = try XCTUnwrap(attachments.items(chat).first?.ready)
-        XCTAssertEqual(try Data(contentsOf: attachments.previewFile(ready)), jpeg)
+        let ready = try XCTUnwrap(attachments.items(chat).first?.ready), image = try XCTUnwrap(PlatformImage(width: 180, height: 320, pixels: PlatformPixels(premultipliedRGBA: frame)))
+        let small = try XCTUnwrap(Platform.current.jpegData(image.storage, quality: 0.8))
+        XCTAssertEqual(try Data(contentsOf: attachments.previewFile(ready)), small)
+        XCTAssertEqual(helpers.receivedPayloads(of: IsolatedHelper.mediaPlayback.name).map { Array($0.prefix(9)) }, [[3, 0, 0, 0, 1, 0, 0, 0, 1], [4, 0, 0, 1, 64, 0, 0, 1, 64]])
         let taken = try XCTUnwrap(attachments.take(chat)?.first)
         let video = try XCTUnwrap(taken.media as? TelegramMediaFile)
         XCTAssertEqual(taken.restriction, .banSendVideos)
@@ -125,9 +121,14 @@ final class AttachmentsTests: XCTestCase {
         XCTAssertEqual(poster.dimensions, PixelDimensions(width: 180, height: 320))
         XCTAssertNotEqual(poster.resource.id, video.resource.id)
         wait("the original and preview move") { stored(taken) == Data("movie".utf8) && box.completedResourcePath(poster.resource) != nil }
-        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: XCTUnwrap(box.completedResourcePath(poster.resource)))), jpeg)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: XCTUnwrap(box.completedResourcePath(poster.resource)))), small)
         attachments.forget([video])
         wait("both copies are gone") { stored(taken) == nil && box.completedResourcePath(poster.resource) == nil }
+        acceptVideos(supportsStreaming: false)
+        attachments.add([try file("Tail.mp4", "movie")], to: chat, asPhotos: true)
+        settled(1)
+        let tail = try XCTUnwrap(attachments.take(chat)?.first?.media as? TelegramMediaFile)
+        XCTAssertEqual(tail.attributes, [.FileName(fileName: "Tail.mp4"), .Video(duration: 2.75, size: PixelDimensions(width: 1080, height: 1920), flags: [], preloadSize: nil, coverTime: nil, videoCodec: "h264")])
     }
 
     func testExplicitFilesAndRejectedVideosStayDocuments() throws {
@@ -139,30 +140,29 @@ final class AttachmentsTests: XCTestCase {
         XCTAssertEqual(document.restriction, .banSendFiles)
         XCTAssertEqual(helpers.launchCount(of: IsolatedHelper.mediaPlayback.name), 0)
         wait("the original moves") { stored(document) == Data("original".utf8) }
-        let invalid = videoReply([0, 1080, 1920, 2_750_000, 1, 180, 321])
-        helpers.handle(IsolatedHelper.mediaPlayback.name) { _, answer in answer(.reply(invalid)) }
-        attachments.add([movie], to: chat, asPhotos: true)
-        settled(1)
-        let rejected = try XCTUnwrap(attachments.items(chat).first?.ready)
-        XCTAssertEqual(rejected.restriction, .banSendFiles)
-        XCTAssertNil(rejected.preview)
-        XCTAssertEqual(waiting.count, 1)
+        for missing: UInt8 in [3, 4] {
+            acceptVideos()
+            answers[missing] = nil
+            attachments.add([movie], to: chat, asPhotos: true)
+            settled(1)
+            let rejected = try XCTUnwrap(attachments.items(chat).first?.ready)
+            XCTAssertEqual(rejected.restriction, .banSendFiles)
+            XCTAssertNil(rejected.preview)
+            XCTAssertEqual(waiting.count, 1)
+            attachments.clear(chat)
+            wait("the copy is gone") { waiting.isEmpty }
+        }
     }
 
     private func answerMusic(_ song: (duration: Double, title: String, performer: String)?, cover: Data?) {
-        var facts = IsolatedWriter(), picture = IsolatedWriter()
-        facts.put(true)
-        song.map {
-            facts.put($0.duration)
-            facts.put($0.title)
-            facts.put($0.performer)
+        answers[1] = song.map { song in
+            reply {
+                $0.put(song.duration)
+                $0.put(song.title)
+                $0.put(song.performer)
+            }
         }
-        picture.put(true)
-        cover.map { picture.put($0) }
-        self.song = [song.map { _ in facts.data }, cover.map { _ in picture.data }]
-        helpers.handle(IsolatedHelper.mediaPlayback.name) { [unowned self] request, answer in
-            answer(self.song[Int(request.payload[0]) - 1].map { .reply($0) } ?? .failure(.unsupportedInput))
-        }
+        answers[2] = cover.map { cover in reply { $0.put(cover) } }
     }
 
     func testMusicKeepsItsNamesLengthAndASmallCover() throws {
@@ -201,22 +201,17 @@ final class AttachmentsTests: XCTestCase {
         }
     }
 
-    func testRemovingAVideoCancelsInspectionAndLeavesNoCopies() throws {
-        helpers.handle(IsolatedHelper.mediaPlayback.name) { request, answer in
-            if request.payload.first == 6 { answer(.reply(Data(repeating: 0, count: 8))) }
-        }
-        let service = Platform.headless(isolatedHelpers: helpers).isolatedService(.mediaPlayback)
-        var copies: [Int] = []
-        attachments = make(videos: { [unowned self] in
-            copies.append(self.waiting.count)
-            return service
-        })
+    func testRemovedVideosAreNotReadAndLeaveNoCopies() throws {
+        var reading: ((HeadlessIsolatedHelpers.Answer) -> Void)?
+        helpers.handle(IsolatedHelper.mediaPlayback.name) { _, answer in DispatchQueue.main.async { reading = answer } }
         attachments.add(Array(repeating: try file("Walk.mp4", "movie"), count: 8), to: chat, asPhotos: true)
-        wait("inspection starts") { helpers.receivedPayloads(of: IsolatedHelper.mediaPlayback.name).first?.first == 7 }
+        wait("the first video is read") { reading != nil }
+        XCTAssertEqual(waiting.count, 1)
         attachments.clear(chat)
         attachments.add([try file("next.txt", "1")], to: chat, asPhotos: false)
+        reading?(.failure(.unsupportedInput))
         settled(1)
-        XCTAssertEqual(copies, [1])
+        XCTAssertEqual(helpers.receivedPayloads(of: IsolatedHelper.mediaPlayback.name).count, 1)
         wait("only the next attachment remains") { waiting == attachments.items(chat).map { String($0.id) } }
         XCTAssertEqual(refusals, [])
     }

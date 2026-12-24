@@ -9,9 +9,8 @@ final class PlaybackSessionTests: XCTestCase {
     private lazy var service = IsolatedTransport(helper: .mediaPlayback, backend: helpers)
     private var commands: [Command] { helpers.receivedPayloads(of: helperName).compactMap { $0.first.flatMap(Command.init) } }
 
-    private static func reply(_ words: UInt64...) -> HeadlessIsolatedHelpers.Answer {
-        .reply(Data(words.flatMap { word in (0 ..< 8).map { UInt8(truncatingIfNeeded: word >> (8 * $0)) } }))
-    }
+    private static func data(_ words: [UInt64]) -> Data { Data(words.flatMap { word in (0 ..< 8).map { UInt8(truncatingIfNeeded: word >> (8 * $0)) } }) }
+    private static func reply(_ words: UInt64...) -> HeadlessIsolatedHelpers.Answer { .reply(data(words)) }
 
     private static func info(picture: Bool, audio: Bool) -> HeadlessIsolatedHelpers.Answer {
         let side: UInt64 = picture ? 1 : 0
@@ -23,6 +22,17 @@ final class PlaybackSessionTests: XCTestCase {
             guard let command = request.payload.first.flatMap(Command.init) else { return answer(.failure(.malformedInput)) }
             answer(respond(command))
         }
+    }
+
+    func testMalformedMessagesAreRefused() throws {
+        func send(_ request: [UInt64], _ reply: [UInt64]) throws -> Data {
+            let helpers = HeadlessIsolatedHelpers()
+            helpers.handle(helperName) { $1(.unchecked(Self.data(reply))) }
+            return try IsolatedTransport(helper: .mediaPlayback, backend: helpers).submitAndWait(.mediaPlayback, payload: Self.data(request), timeout: 2)
+        }
+        for request: [UInt64] in [[], [3], [0, 1], [7, 1]] { XCTAssertThrowsError(try send(request, [0]), "\(request)") { XCTAssertEqual($0 as? IsolatedServiceError, .invalidRequest) } }
+        for reply: [UInt64] in [[], [2], [1, 0], [1, 0, 0], [1, 0, 1, 0], [1, 0, 2 << 20 + 1]] { XCTAssertThrowsError(try send([3, 1], reply), "\(reply)") { XCTAssertEqual($0 as? IsolatedServiceError, .invalidReply) } }
+        for reply: [UInt64] in [[0], [0, 5], [1, 0, 2 << 20]] { XCTAssertEqual(try send([3, 1], reply), Self.data(reply)) }
     }
 
     func testCloseWhileReading() { checkInterruptedOpen(close: true) }

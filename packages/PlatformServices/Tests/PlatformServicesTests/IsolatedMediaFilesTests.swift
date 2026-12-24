@@ -30,20 +30,39 @@ final class IsolatedMediaFilesTests: XCTestCase {
         return writer.data
     }
 
-    private static func song(_ duration: Double = 61.5, _ title: String = "Утро", _ performer: String = "Alex Ray") -> Data {
+    private static func found(_ write: (inout IsolatedWriter) -> Void) -> Data {
         var writer = IsolatedWriter()
         writer.put(true)
-        writer.put(duration)
-        writer.put(title)
-        writer.put(performer)
+        write(&writer)
         return writer.data
     }
 
-    private static func cover(_ bytes: Data) -> Data {
-        var writer = IsolatedWriter()
-        writer.put(true)
-        writer.put(bytes)
-        return writer.data
+    private static func song(_ duration: Double = 61.5, _ title: String = "Утро", _ performer: String = "Alex Ray") -> Data {
+        found {
+            $0.put(duration)
+            $0.put(title)
+            $0.put(performer)
+        }
+    }
+
+    private static func cover(_ bytes: Data) -> Data { found { $0.put(bytes) } }
+
+    private static func video(_ duration: Double = 2.75, _ width: UInt32 = 1080, _ height: UInt32 = 1920, hasAudio: Bool = true, supportsStreaming: Bool = false) -> Data {
+        found {
+            $0.put(duration)
+            $0.put(width)
+            $0.put(height)
+            $0.put(hasAudio)
+            $0.put(supportsStreaming)
+        }
+    }
+
+    private static func frame(_ width: UInt32, _ height: UInt32, _ count: Int? = nil) -> Data {
+        found {
+            $0.put(width)
+            $0.put(height)
+            $0.put(Data(repeating: 255, count: count ?? Int(width * height * 4)))
+        }
     }
 
     private var requests: [MediaFileRequest] { helpers.receivedPayloads(of: Self.helper).compactMap(MediaFileRequest.init) }
@@ -68,8 +87,8 @@ final class IsolatedMediaFilesTests: XCTestCase {
     }
 
     func testTheRequestKeepsItsFormat() {
-        let request = MediaFileRequest(.artwork, size: 5, parts: [(0, Data([1, 2, 3, 4, 5]))]).encode()
-        XCTAssertEqual(Array(request), [2, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 1, 2, 3, 4, 5])
+        let request = MediaFileRequest(.firstFrame, limit: (320, 200), size: 5, parts: [(0, Data([1, 2, 3, 4, 5]))]).encode()
+        XCTAssertEqual(Array(request), [4, 0, 0, 1, 64, 0, 0, 0, 200, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 1, 2, 3, 4, 5])
     }
 
     func testAnswersOutsideTheLimitsAreRefused() throws {
@@ -91,6 +110,35 @@ final class IsolatedMediaFilesTests: XCTestCase {
         XCTAssertEqual(files.audio(path: path).duration, 604_800)
         answer { _ in .unchecked(Self.song()) }
         XCTAssertNil(files.artwork(path: path))
+    }
+
+    func testAVideoGivesItsFactsAndASmallFirstFrame() throws {
+        let path = try file(Data([1]))
+        answer { .reply($0.question == .video ? Self.video() : Self.frame(180, 320)) }
+        let video = try XCTUnwrap(files.video(path: path))
+        XCTAssertEqual([video.duration, video.size.width, video.size.height], [2.75, 1080, 1920])
+        XCTAssertEqual([video.hasAudio, video.supportsStreaming], [true, false])
+        let frame = try XCTUnwrap(files.firstFrame(path: path, maximumSize: CGSize(width: 320.5, height: 320)))
+        XCTAssertEqual([frame.width, frame.height], [180, 320])
+        XCTAssertEqual(frame.pixels?.premultipliedRGBA, Data(repeating: 255, count: 180 * 320 * 4))
+        for size in [CGSize.zero, CGSize(width: -1, height: CGFloat.nan), CGSize(width: CGFloat.infinity, height: 2048), CGSize(width: 0.5, height: 2047.5)] { XCTAssertNotNil(files.firstFrame(path: path, maximumSize: size)) }
+        XCTAssertEqual(requests.map(\.question), [.video, .firstFrame, .firstFrame, .firstFrame, .firstFrame, .firstFrame])
+        XCTAssertEqual(requests.map { [$0.limit.width, $0.limit.height] }, [[1, 1], [320, 320], [2048, 2048], [2048, 2048], [2048, 2048], [2048, 2047]])
+    }
+
+    func testVideosAndFramesOutsideTheLimitsAreRefused() throws {
+        let path = try file(Data([1]))
+        for reply in [Self.video(-1), Self.video(604_801), Self.video(1, 0), Self.video(1, 4097), Self.video(1, 1, 0), Self.video(1, 1, 4097), Self.video() + [0], Self.video().dropLast(), Self.song()] {
+            answer { _ in .unchecked(reply) }
+            XCTAssertNil(files.video(path: path), "\(Array(reply.prefix(24)))")
+        }
+        for reply in [Self.frame(0, 10), Self.frame(10, 0), Self.frame(101, 1), Self.frame(1, 51), Self.frame(10, 10, 396), Self.frame(10, 10, 404), Self.frame(10, 10) + [0], Self.video()] {
+            answer { _ in .unchecked(reply) }
+            XCTAssertNil(files.firstFrame(path: path, maximumSize: CGSize(width: 100, height: 50)), "\(Array(reply.prefix(24)))")
+        }
+        answer { .reply($0.question == .video ? Self.video(604_800, 4096, 4096) : Self.frame(100, 50)) }
+        XCTAssertEqual(files.video(path: path).map { [$0.duration, $0.size.width, $0.size.height] }, [604_800, 4096, 4096])
+        XCTAssertNotNil(files.firstFrame(path: path, maximumSize: CGSize(width: 100, height: 50)))
     }
 
     func testABrokenHelperOnlyLosesItsOwnFile() throws {
@@ -149,7 +197,9 @@ final class IsolatedMediaFilesTests: XCTestCase {
         XCTAssertTrue(accepts(request(4 << 30, [(0, block), (1 << 20, block)])))
         XCTAssertTrue(accepts(request(1 << 30, Array(repeating: (0, block), count: 32))))
         XCTAssertFalse(accepts(request(1 << 30, Array(repeating: (0, block), count: 33))))
-        for body in [Data(), Data([0]) + whole.dropFirst(), Data([3]) + whole.dropFirst(), whole + [0], whole.dropLast(),
+        for limit: MediaFileRequest.Limit in [(0, 1), (1, 0), (2049, 1), (1, 2049)] { XCTAssertFalse(accepts(MediaFileRequest(.firstFrame, limit: limit, size: 5, parts: [(0, Data(count: 5))]).encode()), "\(limit)") }
+        XCTAssertTrue(accepts(MediaFileRequest(.firstFrame, limit: (2048, 2048), size: 5, parts: [(0, Data(count: 5))]).encode()))
+        for body in [Data(), Data([0]) + whole.dropFirst(), Data([5]) + whole.dropFirst(), whole + [0], whole.dropLast(),
                      request(0, []), request(4 << 30 + 1, [(0, block)]), request(5, [(0, Data())]), request(5, [(0, Data(count: 4))]), request(5, [(0, Data(count: 6))]),
                      request(5, [(0, block)]), request(1 << 20, [(1, block.dropFirst())]), request(1 << 20, [(1 << 20, block)]), request(1 << 20, [(0, block + [0])])] {
             XCTAssertFalse(accepts(body), "\(Array(body.prefix(32)))")
@@ -161,6 +211,8 @@ final class IsolatedMediaFilesTests: XCTestCase {
         for _ in 0 ..< 4 {
             XCTAssertEqual(files.audio(path: path), PlatformAudioFile())
             XCTAssertNil(files.artwork(path: path))
+            XCTAssertNil(files.video(path: path))
+            XCTAssertNil(files.firstFrame(path: path, maximumSize: .zero))
         }
         XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 1)
     }

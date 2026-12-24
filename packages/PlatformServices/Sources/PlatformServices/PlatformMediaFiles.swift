@@ -14,9 +14,10 @@ public struct PlatformVideoFile {
     public var duration: Double
     public var size: CGSize
     public var hasAudio: Bool
+    public var supportsStreaming: Bool
 
-    public init(duration: Double, size: CGSize, hasAudio: Bool) {
-        (self.duration, self.size, self.hasAudio) = (duration, size, hasAudio)
+    public init(duration: Double, size: CGSize, hasAudio: Bool, supportsStreaming: Bool = true) {
+        (self.duration, self.size, self.hasAudio, self.supportsStreaming) = (duration, size, hasAudio, supportsStreaming)
     }
 }
 
