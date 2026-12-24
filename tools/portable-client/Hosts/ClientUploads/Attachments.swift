@@ -33,9 +33,9 @@ public final class Attachments {
     private var panel: PlatformPanel?
     private var isChoosing = false
 
-    public init(_ box: MediaBox, photos: ImageDecodeIsolatedClient = ImageDecodeIsolatedClient(), videos: @escaping () -> IsolatedService = { Platform.current.isolatedService(.mediaPlayback) }, panels: @escaping @autoclosure () -> PlatformFilePanels = Platform.current.filePanels) {
+    public init(_ box: MediaBox, photos: ImageDecodeIsolatedClient = ImageDecodeIsolatedClient(), videos: @escaping () -> IsolatedService = { Platform.current.isolatedService(.mediaPlayback) }, music: @escaping () -> PlatformMediaFiles = { Platform.current.mediaFiles }, panels: @escaping @autoclosure () -> PlatformFilePanels = Platform.current.filePanels) {
         let folder = URL(fileURLWithPath: box.basePath, isDirectory: true).appendingPathComponent("outgoing", isDirectory: true)
-        maker = AttachmentMaker(box: box, photos: photos, videos: videos, folder: folder)
+        maker = AttachmentMaker(box: box, photos: photos, videos: videos, music: music, folder: folder)
         self.panels = panels
         queue.async { try? FileManager.default.removeItem(at: folder) }
     }
@@ -152,7 +152,7 @@ public final class Attachments {
         changed?(place)
     }
 
-    public func previewFile(_ made: Attachment) -> URL { maker.copy(made.video?.thumbnail.fileId ?? made.id) }
+    public func previewFile(_ made: Attachment) -> URL { maker.copy(made.thumbnail?.resource.fileId ?? made.id) }
 
     public func forget(_ media: [Media]) {
         let sent = media.flatMap { item -> [TelegramMediaResource] in
