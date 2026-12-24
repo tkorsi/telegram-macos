@@ -202,6 +202,13 @@ final class ImageDecodeIsolatedTests: XCTestCase {
         XCTAssertEqual(photo(client { _ in .unchecked(good + Data(count: EncodedPhoto.maximumBytes)) }, "photo", edge: 8).failure?.isLost, true)
     }
 
+    func testClientRechecksPhotos() {
+        let unchecked = IsolatedOperation(id: .photoEncode, maximumRequestBytes: 64, maximumReplyBytes: 64, timeLimit: 5, validateRequest: { _ in true }, validateReply: { _, _ in true })
+        let service = IsolatedTransport(helper: IsolatedHelper(name: IsolatedHelper.imageDecode.name, operations: [unchecked]), backend: helpers)
+        helpers.handle(IsolatedHelper.imageDecode.name) { $1(.unchecked(Data([1]))) }
+        XCTAssertEqual(photo(ImageDecodeIsolatedClient(service: { service }), "photo").failure, .invalidReply)
+    }
+
     func testWritesAPNGWithStraightAlpha() throws {
         let image = DecodedImage(width: 2, height: 1, pixels: [64, 32, 0, 128, 10, 20, 30, 255])!
         let file = [UInt8](image.png())

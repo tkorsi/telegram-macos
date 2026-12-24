@@ -69,6 +69,8 @@ fn checks_track_transforms_edits_and_sample_bounds() {
         (b"stco", 12, u32::MAX),
         (b"ftyp", 4, 0),
         (b"avcC", 4, 0),
+        (b"mdhd", 16, 90000),
+        (b"stco", 484, at(TONE, b"moov") as u32),
     ] {
         let mut invalid = TONE.to_vec();
         let pos = at(TONE, name) + offset;
@@ -77,6 +79,23 @@ fn checks_track_transforms_edits_and_sample_bounds() {
     }
     assert!(upload(&TONE[..TONE.len() - 1]).is_none());
     assert!(upload(include_bytes!("media/tone.mp3")).is_none());
+}
+
+#[test]
+fn refuses_a_second_video() {
+    let [moov, first, tags] = [b"moov", b"trak", b"udta"].map(|name| at(TONE, name) - 4);
+    let sound = TONE.windows(4).rposition(|name| name == b"trak").unwrap() - 4;
+    let with = |tracks: &[&[u8]]| {
+        let metadata = [&TONE[moov + 4..first], &tracks.concat(), &TONE[tags..]].concat();
+        [&TONE[..moov], &(metadata.len() as u32 + 4).to_be_bytes(), &metadata].concat()
+    };
+    let video = &TONE[first..sound];
+    let mut other = video.to_vec();
+    let id = at(video, b"tkhd") + 16;
+    other[id..id + 4].copy_from_slice(&7u32.to_be_bytes());
+    assert_eq!(upload(&with(&[video, &TONE[sound..tags]])), upload(TONE));
+    assert_eq!(upload(&with(&[&other])), Some(((4., [320, 180], false, false), (320, 180))));
+    assert!(upload(&with(&[video, &other])).is_none());
 }
 
 #[test]

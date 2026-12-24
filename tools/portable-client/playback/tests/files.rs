@@ -184,6 +184,20 @@ fn asks_for_the_parts_it_needs() {
 }
 
 #[test]
+fn asks_for_a_missing_part_before_it_answers() {
+    let info_frame_end = 227;
+    let frames = TONE[info_frame_end..].repeat(150);
+    let whole = song(&tagged(4, &[text("TIT2", "Song")], &frames)).unwrap();
+    assert!((whole.0 - 157.).abs() < 1., "{}", whole.0);
+    for before in [0, 2, 300, 1500] {
+        let file = tagged(4, &[text("TIT2", "Song"), text("TXXX", &"x".repeat(BLOCK - before - 36))], &frames);
+        assert_eq!(file.len(), BLOCK - before + frames.len());
+        assert_eq!(ask(1, &file).1, [0, 3 * BLOCK, BLOCK]);
+        assert_eq!(song(&file), Some(whole.clone()), "{before} bytes before the next part");
+    }
+}
+
+#[test]
 fn cuts_long_texts_between_characters() {
     let long = "x".repeat(1023);
     assert_eq!(names(&tagged(4, &[text("TIT2", &format!("{long}Я")), text("TPE1", &format!("{long}yz"))], TONE)), (long.clone(), format!("{long}y")));
