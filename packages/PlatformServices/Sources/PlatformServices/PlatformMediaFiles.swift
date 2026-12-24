@@ -14,9 +14,10 @@ public struct PlatformVideoFile {
     public var duration: Double
     public var size: CGSize
     public var hasAudio: Bool
+    public var supportsStreaming: Bool
 
-    public init(duration: Double, size: CGSize, hasAudio: Bool) {
-        (self.duration, self.size, self.hasAudio) = (duration, size, hasAudio)
+    public init(duration: Double, size: CGSize, hasAudio: Bool, supportsStreaming: Bool = true) {
+        (self.duration, self.size, self.hasAudio, self.supportsStreaming) = (duration, size, hasAudio, supportsStreaming)
     }
 }
 
@@ -25,11 +26,4 @@ public protocol PlatformMediaFiles {
     func artwork(path: String) -> Data?
     func video(path: String) -> PlatformVideoFile?
     func firstFrame(path: String, maximumSize: CGSize) -> PlatformImage?
-}
-
-struct UnavailableMediaFiles: PlatformMediaFiles {
-    func audio(path: String) -> PlatformAudioFile { PlatformAudioFile() }
-    func artwork(path: String) -> Data? { nil }
-    func video(path: String) -> PlatformVideoFile? { nil }
-    func firstFrame(path: String, maximumSize: CGSize) -> PlatformImage? { nil }
 }

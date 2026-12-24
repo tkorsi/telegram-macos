@@ -118,7 +118,7 @@ public extension PlatformServicing {
     func averageColor(of nativeImage: AnyObject, in space: PlatformColorSpace) -> PlatformColor? { nil }
     func drawGradient(_ colors: [PlatformColor], from start: CGPoint, to end: CGPoint, in nativeContext: AnyObject) -> Bool { false }
     var geocoder: PlatformGeocoder { UnavailableGeocoder() }
-    var mediaFiles: PlatformMediaFiles { UnavailableMediaFiles() }
+    var mediaFiles: PlatformMediaFiles { IsolatedMediaFiles(service: isolatedService(.mediaFiles)) }
     var pictures: PlatformPictures { HeadlessPictures() }
     var audio: PlatformAudio { UnavailableAudio() }
     func sampleVideoLayer(_ nativeLayer: AnyObject) -> PlatformSampleVideoLayer? { nil }
