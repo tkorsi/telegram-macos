@@ -272,7 +272,7 @@ final class ZipArchiveTests: XCTestCase {
         #else
         let folder = ZipFile(descriptor: open(root.path, O_RDONLY))
         #endif
-        defer { folder.close() }
+        defer { XCTAssertTrue(folder.closeFile()) }
         let writer = try ZipWriter(zip.path)
         XCTAssertThrowsError(try writer.add(folder, name: "a", modified: nil) { false }) { XCTAssertEqual($0 as? ZipError, .zipFail) }
     }
@@ -407,7 +407,7 @@ final class ZipArchiveTests: XCTestCase {
 
     func testManyEntriesUseTheZip64Record() throws {
         let empty = try XCTUnwrap(ZipFile(reading: file("empty").path))
-        defer { empty.close() }
+        defer { XCTAssertTrue(empty.closeFile()) }
         for count in [0, 1, 65534, 65535, 65537] {
             let writer = try ZipWriter(zip.path)
             for index in 0 ..< count { _ = try writer.add(empty, name: "\(index)", modified: nil) { false } }

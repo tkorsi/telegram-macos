@@ -30,7 +30,7 @@ public enum ZipArchive {
                     return false
                 }
                 guard let input = try ZipFile(reading: file.path) else { continue }
-                defer { input.close() }
+                defer { input.closeFile() }
                 let attributes = file.attributes()
                 guard try archive.add(input, name: file.name, modified: attributes.modified, isCancelled: isCancelled) else {
                     archive.discard()

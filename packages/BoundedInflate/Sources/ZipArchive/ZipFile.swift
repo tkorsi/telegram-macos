@@ -12,14 +12,14 @@ struct ZipFile {
         self.handle = handle
     }
 
-    func read(_ buffer: inout [UInt8]) throws -> Int {
+    func readChunk(_ buffer: inout [UInt8]) throws -> Int {
         guard let data = try? handle.read(upToCount: buffer.count) ?? Data() else { throw ZipError.zipFail }
         buffer.replaceSubrange(0 ..< data.count, with: data)
         return data.count
     }
 
     @discardableResult
-    func close() -> Bool {
+    func closeFile() -> Bool {
         (try? handle.close()) != nil
     }
     #else
@@ -35,26 +35,26 @@ struct ZipFile {
         }
         var status = stat()
         guard fstat(descriptor, &status) == 0 else {
-            close()
+            closeFile()
             throw ZipError.zipFail
         }
         guard status.st_mode & S_IFMT == S_IFREG else {
-            close()
+            closeFile()
             return nil
         }
     }
 
-    func read(_ buffer: inout [UInt8]) throws -> Int {
+    func readChunk(_ buffer: inout [UInt8]) throws -> Int {
         while true {
-            let count = Foundation.read(descriptor, &buffer, buffer.count)
+            let count = read(descriptor, &buffer, buffer.count)
             if count >= 0 { return count }
             guard errno == EINTR else { throw ZipError.zipFail }
         }
     }
 
     @discardableResult
-    func close() -> Bool {
-        Foundation.close(descriptor) == 0
+    func closeFile() -> Bool {
+        close(descriptor) == 0
     }
     #endif
 }

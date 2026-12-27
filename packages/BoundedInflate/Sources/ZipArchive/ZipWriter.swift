@@ -33,7 +33,7 @@ final class ZipWriter {
         try check(telegram_zip_writer_begin(id, header, header.count, &status, 1), status[0])
         var original: UInt64 = 0
         while true {
-            let count = try file.read(&input)
+            let count = try file.readChunk(&input)
             guard count > 0 else { return true }
             let checked = original / Self.cancelInterval
             original += UInt64(count)
