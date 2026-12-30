@@ -62,7 +62,7 @@ final class BusinessPage: LoomAppDataHost, LoomBoundLibrary {
         case let .searchBots(query):
             values = .single(.null) |> then(engine.contacts.searchRemotePeers(query: query) |> deliverOnMainQueue |> map { [weak self] result in
                 var seen: Set<EnginePeer.Id> = []
-                let bots = (result.0 + result.1).prefix(5).map(\.peer).filter { $0._asPeer().isBot && seen.insert($0.id).inserted }
+                let bots = (result.0 + result.1).filter { $0.peer._asPeer().isBot && seen.insert($0.peer.id).inserted }.prefix(5).map(\.peer)
                 self?.avatars?.update(bots.map { $0._asPeer() })
                 return .list(bots.map(Self.bot))
             })
